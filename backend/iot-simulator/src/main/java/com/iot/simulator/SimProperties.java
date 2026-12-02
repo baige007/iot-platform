@@ -22,8 +22,18 @@ public class SimProperties {
 
     private String brokerUrl = "tcp://127.0.0.1:1883";
 
-    /** 客户端 id 前缀，后面会拼随机串，避免多开时互相顶下线 */
+    /**
+     * 客户端 id 前缀，实际 ClientID = 前缀 + 设备编号。
+     *
+     * <p>每台设备一条独立连接，编号本身保证唯一；不要在这里拼随机串，
+     * 否则 EMQX 客户端列表里就看不出是哪台设备了。
+     * 需要同时跑多个模拟器实例时，用 {@code --sim.client-id-prefix=other} 换前缀，
+     * 避免相同 ClientID 互相顶下线。
+     */
     private String clientIdPrefix = "iot-simulator";
+
+    /** MQTT 心跳（秒）：每条连接独立计时，超时由 Broker 判定离线 */
+    private int keepAliveSeconds = 30;
 
     /** 上报周期（秒）。现场设备通常 30–300 秒，演示用 5 秒 */
     private int intervalSeconds = 5;

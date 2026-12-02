@@ -19,7 +19,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +26,27 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 设备模拟器：按台账里真实存在的设备生成上报数据。
+ *
+ * <h3>关于 MQTT 连接数（本轮重构的重点）</h3>
+ * 早期版本整个模拟器只有<b>一个</b> {@link MqttClient}，10 台设备共用这一条连接，
+ * 只是发布时换成各自的 {@code iot/{deviceNo}/telemetry} 主题。
+ * 业务上「数据是对的」，但在 Broker 眼里只有 1 个客户端：
+ * <b>主题多 ≠ 连接多；消息多 ≠ 连接多</b>。EMQX 面板的「在线连接数」统计的是
+ * 活着的 MQTT 链路数量，不是被模拟出来的设备台数。
+ *
+ * <p>现在改成<b>每台设备一条独立长连接</b>：
+ * <ul>
+ *   <li>ClientID = {@code sim.client-id-prefix} + {@code deviceNo}，全局唯一，
+ *       而且在 EMQX 客户端列表里能直接看出是哪台设备。MQTT 不允许两个客户端共用
+ *       同一个 ID，共用会被互相顶下线、永远只剩一条 —— 这是「连接数只有 1」最常见的原因。</li>
+ *   <li>每条连接独立 {@code connect()}、独立 {@code MemoryPersistence}、独立 keepalive，
+ *       进程存活期间一直保持长连，不「连上就断」。</li>
+ *   <li>断线由 {@link #ensureConnections()} 每 15 秒统一检查并重建连接，
+ *       不启用 Paho 的 {@code automaticReconnect}，避免两套重连逻辑互相打架。</li>
+ * </ul>
+ * 于是 EMQX 上的连接数 = 10 台模拟设备 + 1 个 {@code iot-telemetry-ingest-1} 订阅端
+ * = <b>11</b>。面板不会只显示 10，因为后端接入服务本身也是一个 MQTT 客户端。
+ * 若只想数设备，在「客户端列表」里按 {@code iot-simulator-*} 过滤即可。
  *
  * <h3>为什么从数据库读设备而不是写死一批</h3>
  * 写死的话，设备台账一改（改名、加设备、删设备），模拟器就和系统对不上了，
@@ -46,6 +66,12 @@ public class DeviceSimulator {
 
     private static final Logger log = LoggerFactory.getLogger(DeviceSimulator.class);
 
+    /** 与订阅端保持一致：QoS 1 = 至少一次 */
+    private static final int QOS = 1;
+
+    /** 连接守护周期（秒）：断线后最多等这么久会被重新拨上 */
+    private static final int RECONNECT_CHECK_SECONDS = 15;
+
     private final JdbcTemplate jdbc;
 
     private final SimProperties properties;
@@ -60,8 +86,6 @@ public class DeviceSimulator {
 
     private final AtomicLong injectedFaults = new AtomicLong();
 
-    private MqttClient client;
-
     private ScheduledExecutorService scheduler;
 
     private long tickCount;
@@ -74,7 +98,7 @@ public class DeviceSimulator {
     @PostConstruct
     void init() throws Exception {
         loadDevices();
-        connect();
+        connectAll();
         if (properties.isOnce()) {
             // 联调用：发一轮、等落库、退出
             tick();
@@ -88,11 +112,14 @@ public class DeviceSimulator {
             return t;
         });
         scheduler.scheduleAtFixedRate(this::safeTick, 0, properties.getIntervalSeconds(), TimeUnit.SECONDS);
-        log.info("模拟器已启动：{} 台设备，每 {} 秒一轮，异常注入概率 {}",
-                devices.size(), properties.getIntervalSeconds(), properties.getFaultRate());
+        // 连接守护与上报共用同一个单线程调度器：两条任务串行执行，互不影响
+        scheduler.scheduleAtFixedRate(this::safeEnsureConnections,
+                RECONNECT_CHECK_SECONDS, RECONNECT_CHECK_SECONDS, TimeUnit.SECONDS);
+        log.info("模拟器已启动：{} 台设备 / {} 条独立 MQTT 长连接，每 {} 秒一轮，异常注入概率 {}",
+                devices.size(), connectedCount(), properties.getIntervalSeconds(), properties.getFaultRate());
     }
 
-    /* ==================== 初始化 ==================== */
+    /* ==================== 初始化与连接 ==================== */
 
     private void loadDevices() {
         String filter = properties.getDeviceNos() == null ? "" : properties.getDeviceNos().trim();
@@ -148,21 +175,88 @@ public class DeviceSimulator {
         return metrics;
     }
 
-    private void connect() throws Exception {
-        String clientId = properties.getClientIdPrefix() + "-" + UUID.randomUUID().toString().substring(0, 8);
-        client = new MqttClient(properties.getBrokerUrl(), clientId, new MemoryPersistence());
-        MqttConnectOptions options = new MqttConnectOptions();
-        options.setCleanSession(true);
-        options.setAutomaticReconnect(true);
-        options.setConnectionTimeout(10);
-        options.setKeepAliveInterval(30);
-        client.connect(options);
-        log.info("已连接 MQTT {}（clientId={}）", properties.getBrokerUrl(), clientId);
-
+    /**
+     * 逐台建连。单台失败只记日志、不抛异常中断启动 —— 否则 EMQX 比模拟器晚起几秒
+     * 就会让整个进程退出，剩下的连接守护也没机会跑起来。
+     */
+    private void connectAll() {
+        log.info("正在为 {} 台设备建立独立 MQTT 连接到 {}", devices.size(), properties.getBrokerUrl());
         for (SimDevice d : devices) {
-            log.info("  模拟设备 {}（{} 个指标：{}）", d.deviceNo,
-                    d.metrics.size(), String.join(",", d.metrics.keySet()));
+            connectDevice(d);
         }
+        log.info("连接建立完成：{}/{} 条在线（clientId = {}-<deviceNo>）",
+                connectedCount(), devices.size(), properties.getClientIdPrefix());
+    }
+
+    /**
+     * 给一台设备建立/重建它自己的 MQTT 长连接。
+     *
+     * <p>ClientID 用设备编号而不是随机数：EMQX 客户端列表里能直接对上台账，
+     * 排障时一眼看出哪台掉线了。代价是同一时刻只能跑一个模拟器实例 ——
+     * 多开时用 {@code --sim.client-id-prefix=xxx} 换个前缀即可。
+     */
+    private void connectDevice(SimDevice d) {
+        if (d.client != null && d.client.isConnected()) {
+            return;
+        }
+        closeQuietly(d.client);
+        d.client = null;
+
+        String clientId = properties.getClientIdPrefix() + "-" + d.deviceNo;
+        MqttClient c = null;
+        try {
+            c = new MqttClient(properties.getBrokerUrl(), clientId, new MemoryPersistence());
+            MqttConnectOptions options = new MqttConnectOptions();
+            options.setCleanSession(true);
+            // 不启用 Paho 自带的自动重连：统一交给 ensureConnections，
+            // 避免「内部重连线程」和「守护线程重建 client」同时动同一个对象
+            options.setAutomaticReconnect(false);
+            options.setConnectionTimeout(10);
+            options.setKeepAliveInterval(properties.getKeepAliveSeconds());
+            c.connect(options);
+            d.client = c;
+            log.info("  设备 {} 已连接（clientId={}）", d.deviceNo, clientId);
+        } catch (Exception e) {
+            closeQuietly(c);
+            log.warn("  设备 {} 连接失败，{} 秒后重试：{}", d.deviceNo,
+                    RECONNECT_CHECK_SECONDS, e.getMessage());
+        }
+    }
+
+    /**
+     * 连接守护：只要有一条链路断了就重建它。
+     * 上报循环本身不会主动拨号，所以这一步是保证「10 条长连一直在」的关键。
+     */
+    private void ensureConnections() {
+        int before = connectedCount();
+        for (SimDevice d : devices) {
+            if (d.client == null || !d.client.isConnected()) {
+                connectDevice(d);
+            }
+        }
+        int after = connectedCount();
+        if (after != before) {
+            log.info("MQTT 连接守护：在线 {}/{} 条", after, devices.size());
+        }
+    }
+
+    /** 定时任务里抛异常会让后续调度被静默取消，必须兜住 */
+    private void safeEnsureConnections() {
+        try {
+            ensureConnections();
+        } catch (Exception e) {
+            log.warn("连接守护本轮失败：{}", e.getMessage());
+        }
+    }
+
+    private int connectedCount() {
+        int n = 0;
+        for (SimDevice d : devices) {
+            if (d.client != null && d.client.isConnected()) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /* ==================== 上报循环 ==================== */
@@ -192,8 +286,9 @@ public class DeviceSimulator {
 
         // 每 12 轮打一条心跳日志，避免把控制台刷满
         if (tickCount % 12 == 1) {
-            log.info("第 {} 轮：已上报 {} 台设备，累计 {} 条消息，注入异常 {} 次",
-                    tickCount, published, publishedMessages.get(), injectedFaults.get());
+            log.info("第 {} 轮：已上报 {} 台设备，累计 {} 条消息，在线连接 {}/{}，注入异常 {} 次",
+                    tickCount, published, publishedMessages.get(), connectedCount(),
+                    devices.size(), injectedFaults.get());
         }
     }
 
@@ -271,14 +366,22 @@ public class DeviceSimulator {
                 device.deviceNo, key, device.fault.value, properties.getFaultTicks());
     }
 
+    /**
+     * 用这台设备<b>自己的</b>连接发布到自己的主题。
+     * 若连接未就绪就抛错，由 tick 的兜底记日志，连接守护会在下一轮把它拨回来。
+     */
     private void publish(SimDevice device) throws Exception {
+        MqttClient c = device.client;
+        if (c == null || !c.isConnected()) {
+            throw new IllegalStateException("MQTT 连接未就绪");
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("ts", System.currentTimeMillis());
         payload.put("metrics", device.metrics);
 
         String topic = "iot/" + device.deviceNo + "/telemetry";
         byte[] body = objectMapper.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8);
-        client.publish(topic, body, 1, false);
+        c.publish(topic, body, QOS, false);
     }
 
     @PreDestroy
@@ -286,19 +389,35 @@ public class DeviceSimulator {
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
+        for (SimDevice d : devices) {
+            closeQuietly(d.client);
+            d.client = null;
+        }
+        log.info("模拟器已关闭，{} 条 MQTT 连接全部断开", devices.size());
+    }
+
+    private void closeQuietly(MqttClient c) {
+        if (c == null) {
+            return;
+        }
         try {
-            if (client != null && client.isConnected()) {
-                client.disconnect();
+            if (c.isConnected()) {
+                c.disconnect();
             }
         } catch (Exception ignored) {
             // 退出时断开失败无需处理
+        }
+        try {
+            c.close();
+        } catch (Exception ignored) {
+            // 释放资源失败也无需中断关闭流程
         }
     }
 
     /* ==================== 内部类型 ==================== */
 
     /**
-     * 一台被模拟的设备。
+     * 一台被模拟的设备 —— 关键是它<b>独占一条 MQTT 连接</b>。
      */
     private static final class SimDevice {
 
@@ -307,6 +426,9 @@ public class DeviceSimulator {
         private final Map<String, BigDecimal> metrics;
 
         private Fault fault;
+
+        /** 每台设备一个 MqttClient，不再全进程共用一个 */
+        private MqttClient client;
 
         private SimDevice(String deviceNo, Map<String, BigDecimal> metrics) {
             this.deviceNo = deviceNo;

@@ -124,6 +124,8 @@ echo            http://127.0.0.1:5173/
 echo   API GW : http://127.0.0.1:9000   (API only, NOT a web page)
 echo   Login  : admin / operator   (DEMO seed accounts - change before any public deploy)
 echo            passwords: sql\02-data.sql / README section 18
+echo   MQTT   : start-simulator.bat = 10 device clients
+echo            EMQX total = 10 + 1 telemetry subscriber = 11
 echo   ------------------------------------------------------------
 echo   Services run in minimized windows. Closing THIS window
 echo   does NOT stop them.

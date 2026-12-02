@@ -15,7 +15,10 @@ spring:
 
 sim:
   broker-url: tcp://127.0.0.1:1883
+  # 每台设备一条独立长连接，ClientID = iot-simulator-<deviceNo>
+  # EMQX 面板连接数 = 模拟设备数 + 1 个 iot-telemetry-ingest-1 订阅端
   client-id-prefix: iot-simulator
+  keep-alive-seconds: 30
   # 演示用 5 秒一轮；现场设备的实际上报周期通常是 30–300 秒
   interval-seconds: 5
   fault-rate: 0.02

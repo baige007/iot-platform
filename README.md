@@ -847,9 +847,15 @@ Paho 的回调只有一条线程，在上面做 JDBC 会阻塞后续消息确认
 ### 模拟器（`iot-simulator`，独立进程）
 
 不是业务服务，不注册 Nacos、不起 web 容器，单独成模块是为了**保证生产包里不会混进造数据的代码**。
+`application.yml` 里的数据库口令是 `${IOT_DB_PASSWORD}` 且**无默认值**，所以启动前必须先注入保险箱环境变量。
+
+```bat
+REM 推荐：自动解密保险箱并注入环境变量，前台运行、Ctrl+C 停止
+start-simulator.bat
+```
 
 ```bash
-# 默认：每 5 秒一轮，2% 概率注入异常
+# 等价的手工启动（先注入 IOT_* 环境变量）
 java -jar iot-simulator/target/iot-simulator-1.0.0.jar
 
 # 演示用：2 秒一轮、异常率 30%，几十秒就能看到告警
@@ -860,6 +866,9 @@ java -jar iot-simulator/target/iot-simulator-1.0.0.jar \
 java -jar iot-simulator/target/iot-simulator-1.0.0.jar --sim.once=true
 ```
 
+- **每台设备一条独立 MQTT 长连接**，ClientID = `iot-simulator-<deviceNo>`，
+  不是「一条连接换 10 个主题发」。EMQX 面板连接数因此 = 10 台设备 + 1 个订阅端 = **11**，
+  详见第二十四节。
 - **从 `dev_device.last_metrics` 读字段码**，而不是写死一批指标：台账改了、物模型加了新字段，
   模拟器下一轮自动跟上。写死的话，设备一改名，上报就会因「设备未登记」被整条丢弃。
 - 数值不是均匀随机，而是按字段给「区间 + 步长」做随机游走：压力在 0.4 附近小幅抖动、
@@ -867,6 +876,8 @@ java -jar iot-simulator/target/iot-simulator-1.0.0.jar --sim.once=true
 - **异常注入持续 `fault-ticks` 轮**（默认 24 轮 ≈ 2 分钟），必须大于
   `duration_seconds / interval`，否则压力类规则永远不会触发——这不是 bug，
   正是持续时长过滤在起作用。
+- 模拟器会**持续写入遥测与告警**，所以没有放进 `start-all.bat` 常驻；
+  演示完关掉窗口即可。同一时刻只跑一个实例（相同 ClientID 会互相顶下线）。
 
 ### 实测记录
 
@@ -1718,4 +1729,96 @@ README、答辩稿、`start-all.bat` 也写明了。**保留它们是为了让�
 > 边界说明：`.secrets.key` 与 `secrets.enc.json` 同在本机时，本机上的其他用户仍可解密。
 > 这套方案防的是「推送到公开仓库造成永久泄露」，不是「本机被入侵」。
 > 需要更强保护时改用 `IOT_SECRETS_PASSPHRASE` 环境变量（口令不落盘）或系统密钥环。
+
+## 二十四、EMQX 连接数：为什么只有 1，以及怎么变成 10 + 1
+
+### 24.1 现象
+
+EMQX Dashboard「集群概览」显示 **总连接数 1 / 在线连接数 1 / 主题数 1 / 订阅数 1**。
+台账里明明有 10 台设备，网站也显示 10 台，为什么 Broker 只认 1 条链路？
+
+> 一句话：**主题多 ≠ 连接多；消息多 ≠ 连接多**。
+> EMQX 的「在线连接数」统计的是活着的 MQTT 客户端链路，不是被模拟出来的设备台数。
+
+### 24.2 排障：先看客户端列表，不要猜
+
+```bash
+docker exec iot-emqx emqx_ctl clients list
+```
+
+结果只有一条：
+
+```
+Client(iot-telemetry-ingest-1, ..., subscriptions=1, ... connected=true, ...)
+```
+
+再查 Java 进程，发现只有 `iot-auth / iot-device / iot-alarm / iot-telemetry / iot-gateway`
+五个业务服务在跑，**`iot-simulator` 根本没启动**。所以那 1 条连接是接入服务的**订阅端**
+（订阅 `iot/+/telemetry`），不是任何一台模拟设备。
+
+结论是两个问题叠加：① 模拟器进程没跑；② 即便跑了，旧代码也只建一条连接。
+
+### 24.3 四类常见原因与本项目命中情况
+
+| # | 原因 | 判据（客户端列表） | 本项目 |
+|---|---|---|---|
+| 1 | 全部设备共用一个 ClientID | 只有 1 条，且反复被顶下线、连接时间一直刷新 | 未命中（旧代码拼随机后缀，不撞车） |
+| 2 | **单连接 + 换主题发数据** | 消息有 10 套，但只有 1 个客户端 | **命中** |
+| 3 | 连上立刻断 / keepalive 超时 | 列表里 `connected=false` 或条目反复出现又消失 | 未命中 |
+| 4 | 只造数据包，没有真正 connect | 设备侧 0 条连接 | 未命中（订阅端那条不是模拟器） |
+
+旧版 `DeviceSimulator` 的关键证据：整个类只有一个 `private MqttClient client;`，
+`connect()` 里用 `clientIdPrefix + UUID随机串` 建**一条**连接，
+`publish()` 里 10 台设备轮流 `client.publish("iot/" + deviceNo + "/telemetry", ...)`。
+数据本身是对的，但在 Broker 眼里自始至终只有一个客户端。
+
+### 24.4 修复：每台设备一条独立长连接
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| `MqttClient` | 全进程 1 个字段 | `SimDevice` 内每台 1 个 |
+| ClientID | `iot-simulator-<8位随机>` | **`iot-simulator-<deviceNo>`**，列表里能直接对上台账 |
+| 建连次数 | 1 次 | 10 次，各自独立 `MemoryPersistence` / keepalive |
+| 发布 | `client.publish(topic)` | `device.client.publish(topic)`，用自己的链路发 |
+| 断线恢复 | Paho `automaticReconnect` | 每 15 秒 `ensureConnections()` 统一检查重建，避免两套重连逻辑打架 |
+| 单台连不上 | 抛异常导致整个进程启动失败 | 只记日志，交由守护下轮重试 |
+| 配置 | 无 | 新增 `sim.keep-alive-seconds`（默认 30） |
+| 启动 | 手工拼环境变量 | 新增 `start-simulator.bat`（自动解密保险箱并注入） |
+
+`ClientID` 用设备编号而不是随机数，是为了排障时一眼看出哪台掉线；
+代价是同一时刻只能跑一个模拟器实例，多开时用 `--sim.client-id-prefix=other` 换前缀。
+
+### 24.5 为什么面板是 11 而不是 10
+
+EMQX 的「连接数」统计**所有** MQTT 客户端，后端接入服务本身也是一个客户端：
+
+| 客户端 | 数量 | 角色 |
+|---|---|---|
+| `iot-simulator-SAE_00676_CH1` … `SAE_00930_CH1` | **10** | 10 台模拟设备的发布端 |
+| `iot-telemetry-ingest-1` | **1** | 接入服务的订阅端（`iot/+/telemetry`） |
+| **总连接数 / 在线连接数** | **11** | `broker stats` 的 `connections.count` |
+
+所以把模拟器改成 10 条独立连接后，面板会显示 **11**，不是 10。
+要只看设备，在「客户端列表」按 `iot-simulator-*` 过滤；
+要看业务口径的「在线设备 10 台」，看网站监测概览 / 设备地图（`dev_device.status = 1`）。
+
+### 24.6 启动方式
+
+双击项目根目录的 **`start-simulator.bat`**：它会先 `call deploy\local-env.bat`
+注入 `${IOT_DB_PASSWORD}` 等环境变量，再前台启动 jar，日志直接可见，关窗口即停止。
+`start-all.bat` **不自动拉起模拟器**（它会持续写库），只在 READY 提示里给出这个入口。
+
+> 提醒：模拟器每 5 秒一轮、10 台设备，会持续写入 `ts_telemetry` 并在指标越界时产生告警；
+> 演示结束后关掉窗口，避免数据库无谓增长。
+
+### 24.7 实测证据（2026-12-02 15:20 ~ 15:23）
+
+- 模拟器日志：10 行「设备 `SAE_xxx` 已连接（clientId=`iot-simulator-SAE_xxx`）」，
+  随后 `连接建立完成：10/10 条在线`、`第 1 轮：已上报 10 台设备，在线连接 10/10`。
+- `emqx_ctl clients list`：**11** 条，10 个 `iot-simulator-*` + 1 个 `iot-telemetry-ingest-1`。
+- `emqx_ctl broker stats`：`connections.count = 11`、`live_connections.count = 11`、
+  `sessions.count = 11`、`subscribers.count = 1`。
+- 数据链路：近 5 分钟 `ts_telemetry` 新增 **1,900 行**、`COUNT(DISTINCT device_id) = 10`、
+  `dev_device.last_report_at` 更新 **10** 台、`status = 1` 在线 **10** 台；
+  `iot-telemetry` 日志出现规则引擎「告警触发」，证明「连接 → 发布 → 订阅 → 入库 → 规则」全链路通畅。
 
