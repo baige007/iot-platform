@@ -1,9 +1,11 @@
 package com.iot.auth.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -125,5 +127,79 @@ public final class AuthDto {
      * 滑块校验通过后返回的一次性凭据。
      */
     public record CaptchaTicket(String ticket, long expiresIn) {
+    }
+
+    /* ==================== 用户管理（ADMIN 专属） ==================== */
+
+    /**
+     * 新增用户请求。
+     *
+     * <p>{@code password} 与登录接口一样是<b>前端用 SM2 公钥加密后的密文</b>，不是明文：
+     * 新建账号时口令要过一次网络，如果这里图省事直接收明文，就成了整条链路里
+     * 唯一的明文口令入口，把登录做的加密保护抵消掉。服务端解密后只用于算 SM3 摘要，
+     * 不落日志、不回显。
+     *
+     * <p>{@code roleCode} 留空默认 {@code OPERATOR}（运维人员）：
+     * 新账号应该拿到「能看、能处置告警」的一般管理权限，而不是直接给全部权限。
+     */
+    @Data
+    public static class CreateUserRequest {
+
+        @NotBlank(message = "登录账号不能为空")
+        @Size(min = 3, max = 32, message = "登录账号长度需为 3~32 位")
+        @Pattern(regexp = "^[A-Za-z0-9_.-]+$", message = "账号只能包含字母、数字、下划线、点和连字符")
+        private String username;
+
+        /** SM2 密文口令（十六进制），服务端解密后校验强度并生成 SM3 摘要 */
+        @NotBlank(message = "口令不能为空")
+        private String password;
+
+        @NotBlank(message = "姓名不能为空")
+        @Size(max = 64, message = "姓名不能超过 64 字")
+        private String realName;
+
+        @Size(max = 128, message = "所属单位不能超过 128 字")
+        private String deptName;
+
+        /** 角色编码；为空默认 OPERATOR。必须是 sys_role 里已存在的编码 */
+        @Size(max = 64, message = "角色编码过长")
+        private String roleCode;
+    }
+
+    /** 新增用户结果：回显账号与它实际拿到的角色、权限，便于管理员核对 */
+    public record CreateUserResult(
+            Long userId,
+            String username,
+            String realName,
+            String roleCode,
+            String roleName,
+            List<String> permissions) {
+    }
+
+    /**
+     * 用户列表行。
+     *
+     * <p>刻意不含 password / salt / phone：这三列一个都不该出现在管理界面里，
+     * 也不该出现在接口响应中——列表接口最容易被忽略，却是泄漏面最大的地方。
+     */
+    @Data
+    public static class UserVO {
+
+        private Long id;
+
+        private String username;
+
+        private String realName;
+
+        private String deptName;
+
+        /** 1 启用 0 停用 */
+        private Integer status;
+
+        private List<String> roles;
+
+        private LocalDateTime lastLoginAt;
+
+        private LocalDateTime createTime;
     }
 }

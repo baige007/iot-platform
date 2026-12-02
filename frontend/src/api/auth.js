@@ -41,3 +41,24 @@ export function fetchProfile() {
 export function logout() {
   return request({ url: '/api/v1/auth/logout', method: 'post' })
 }
+
+/**
+ * 用户列表（仅 ADMIN）。
+ *
+ * <p>响应不含 password / salt / phone，后端 UserVO 已把敏感列裁掉。
+ */
+export function fetchUsers() {
+  return request({ url: '/api/v1/auth/users', method: 'get' })
+}
+
+/**
+ * 新增用户（仅 ADMIN）。
+ *
+ * <p>password 必须先取 /api/v1/auth/public-key 的公钥用 SM2 加密，
+ * 与登录保持同一条加密链路；角色不传时后端默认 OPERATOR。
+ *
+ * @param {{username:string,password:string,realName:string,deptName?:string,roleCode?:string}} payload
+ */
+export function createUser(payload) {
+  return request({ url: '/api/v1/auth/users', method: 'post', data: payload })
+}

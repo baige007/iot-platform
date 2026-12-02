@@ -50,6 +50,23 @@
         <i v-else-if="!collapsed" class="dot" />
         <span v-else-if="alarmCount > 0" class="count mini">{{ alarmCount > 99 ? '99+' : alarmCount }}</span>
       </router-link>
+
+      <!-- 系统管理只有 ADMIN 看得到。后端接口同样校验角色，
+           这里隐藏菜单只是避免普通账号看到点不动的入口 -->
+      <template v-if="user.isAdmin">
+        <p v-show="!collapsed" class="group-title">系统管理</p>
+        <router-link
+          v-for="item in adminMenus"
+          :key="item.path"
+          :to="item.path"
+          class="item"
+          :title="collapsed ? item.title : ''"
+        >
+          <el-icon class="ico"><component :is="item.icon" /></el-icon>
+          <span v-show="!collapsed" class="label">{{ item.title }}</span>
+          <i v-show="!collapsed" class="dot" />
+        </router-link>
+      </template>
     </nav>
 
     <div class="side-foot">
@@ -67,11 +84,14 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchAlarmStats } from '@/api/alarm'
+import { useUserStore } from '@/stores/user'
 
 defineProps({
   collapsed: { type: Boolean, default: false }
 })
 defineEmits(['toggle'])
+
+const user = useUserStore()
 
 /** 监测中心：只读设备与数据的 4 个页面 */
 const activeMenus = [
@@ -91,6 +111,9 @@ const activeMenus = [
  * 规则引擎已由 alarm_rule 的阈值配置覆盖，单独立页会与告警详情互相打架。
  */
 const opsMenus = [{ path: '/alarms', title: '报警管理', icon: 'BellFilled' }]
+
+/** 系统管理：ADMIN 专属 */
+const adminMenus = [{ path: '/users', title: '用户管理', icon: 'User' }]
 
 const route = useRoute()
 const alarmCount = ref(0)

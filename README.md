@@ -1691,6 +1691,13 @@ README、答辩稿、`start-all.bat` 也写明了。**保留它们是为了让�
 3. 用 `node tools/secrets.mjs seal` 重新生成 `IOT_JWT_SECRET`，并轮换 MySQL / Redis / EMQX 口令；
    轮换 JWT 密钥后**必须同时重启 `iot-auth` 与 `iot-gateway`**（`start-all.bat` 会跳过已在监听的端口），
    否则一个用新密钥签发、另一个用旧密钥验签，表现为所有接口 401；
+   > 2026-12-02 实测过这个坑：只重启了 `iot-auth`，旧网关仍持有 51 字节的 dev 密钥，
+   > 登录能成功但后续每个接口都返回 `code=40105`，网关日志是
+   > `token 验签失败 ... verification key's size is 408 bits which is not secure enough for the HS512 algorithm`。
+   > 原因不是「两个值不一样」这么简单——`Keys.hmacShaKeyFor` 对 51 字节会选 HS512，
+   > 而 HS512 强制要求密钥 ≥ 512 bit（64 字节），旧值在验签阶段被 JJWT 直接拒掉。
+   > 保险箱里的 64 字符新密钥才合法。**修法：把网关也用同一套环境变量重启**，
+   > 或干脆双击 `start-all.bat` 前先关掉所有旧 java 进程。
 4. 天地图浏览器端 Key 绑定真实部署域名，服务端 Key 绑定服务器出口 IP；
 5. 关闭 `spring.cloud.gateway.globalcors` 的 `allowedOriginPatterns: "*"`、收敛为具体域名；
 6. 关闭各模块 `mybatis-plus.configuration.log-impl` 的 SQL 打印。
@@ -1821,4 +1828,147 @@ EMQX 的「连接数」统计**所有** MQTT 客户端，后端接入服务本�
 - 数据链路：近 5 分钟 `ts_telemetry` 新增 **1,900 行**、`COUNT(DISTINCT device_id) = 10`、
   `dev_device.last_report_at` 更新 **10** 台、`status = 1` 在线 **10** 台；
   `iot-telemetry` 日志出现规则引擎「告警触发」，证明「连接 → 发布 → 订阅 → 入库 → 规则」全链路通畅。
+
+---
+
+## 二十五、报警批量处理与管理员新增用户
+
+### 25.1 报警批量处理：一个接口、四种动作
+
+`POST /api/v1/alarms/batch`，请求体 `{ action, ids, remark? }`，`ids` 上限 200。
+
+| action | 状态流转 | 说明 | 权限 |
+|---|---|---|---|
+| `confirm` | 0 → 1 | 批量确认，责任人记为当前账号 | 登录用户 |
+| `handle` | 0 / 1 → 2 | 批量处置，**必须填说明**，同一份说明写入每条 | 登录用户 |
+| `false-alarm` | 0 / 1 → 3 | 批量标记误报，必须填说明 | **ADMIN** |
+| `restore` | 2 / 3 → 0 | **批量复原**：终态回退到待处理 | **ADMIN** |
+
+另有单条复原 `POST /api/v1/alarms/{id}/restore`，与批量共用
+`AlarmService.restore`，保证单条和批量走的是同一套规则。
+
+**为什么四种动作收进一个接口**：前端只需要一组批量按钮，后端只维护一处
+「ids 校验 / 上限 / 结果汇总 / 逐条明细」。动作字段用字符串而不是枚举，
+是为了让未知动作走 `BizException(400, "不支持的批量操作")`，
+而不是 Jackson 反序列化失败的框架异常（前端只会看到「请求格式错误」）。
+
+**为什么不加 `@Transactional`**（这是本轮最关键的取舍）：
+批量场景下「整批回滚」是错误语义。用户勾了 20 条，其中 3 条已被别人抢先处置，
+正确结果是 **17 条成功 + 3 条明确告知原因**；包在一个事务里的话，
+第 18 条抛异常会让前 17 条全部回滚，用户看到「一条都没处理」，还不知道该重选哪些。
+
+实现上逐条复用 `confirm / handle / markFalseAlarm / restore` 四个单条方法，
+每条都是「带条件的 UPDATE」自身原子，不需要事务也已保证并发安全。
+代价是 N 条记录 2N 次 SQL（先查存在与状态，再更新），在 200 条上限内完全可接受，
+换来的是**与单条操作完全一致的状态语义**——不会出现「单条点能过、批量点同一条却被放过」的两套规则。
+`ids` 先经 `LinkedHashSet` 去重保序，重复勾选、重复 ID 不会让同一条被处理两次。
+
+响应是逐条明细，不只是三个数字：
+
+```json
+{
+  "total": 5, "success": 2, "failed": 3,
+  "items": [
+    { "id": 88, "success": false, "message": "该告警尚未闭环，无需复原" },
+    { "id": 96, "success": true,  "message": "成功" }
+  ]
+}
+```
+
+前端把失败原因列成清单弹出来（用 Vue VNode 拼，不拼 HTML 字符串，避免把后端文案当 HTML 注入）。
+
+### 25.2 「复原」为什么是唯一允许往回走的状态流转
+
+`AlarmRecord` 原状态机把 2（已处置）/ 3（误报）定义为终态。本轮补了一条**受控**回退路径，
+专用于纠正误点「处置完成」、把真实告警标成误报这类现场误操作。三条约束：
+
+1. 只对终态生效，待处理 / 处置中的记录返回 `STATE_CONFLICT`，不会打断正常流程；
+2. 仅 ADMIN 可调用，前端按钮、批量栏、后端 Service 三重校验；
+3. **清空 `confirm_time` / `handle_time` / `handler_id` / `handle_remark`**。
+   只改 `status` 会留下「现在是待处理，但时间线写着已处置」的自相矛盾记录。
+
+记 WARN 而非 INFO 日志，便于单独筛查这类改写历史的操作。
+
+### 25.3 前端交互
+
+`views/alarms/AlarmView.vue` 在表格加 `type="selection"` 多选列（**不加 `reserve-selection`**：
+翻页后还留着上一页的勾选，用户很容易在不知情的情况下把看不见的记录一起处置掉），
+勾选后才浮出批量操作栏：批量确认 / 批量处置 / 批量误报 / 批量复原 / 清空选择。
+
+- 处置与误报复用原有说明弹窗（`batchAction` 标记批量模式），一份说明提交给批量接口；
+- 确认与复原先弹确认框，复原额外说明「会清空处置记录」；
+- 操作列对已闭环行给 ADMIN 增加「复原」按钮；
+- 批量误报 / 批量复原对 OPERATOR 置灰并 tooltip 说明原因，后端同样会返回 403。
+
+### 25.4 管理员新增用户：写库链路与默认权限
+
+`GET /api/v1/auth/users`（列表）与 `POST /api/v1/auth/users`（新增），**都要求 ADMIN**。
+路径落在网关已有的 `/api/v1/auth/**` 路由下且**不在白名单**，所以到达前已经过 JWT 验签与 Redis 白名单。
+后端 `UserAdminController.requireAdmin` 再判一次角色，前端的菜单隐藏 / 路由守卫只是第一道闸。
+
+请求与落库：
+
+| 环节 | 做法 |
+|---|---|
+| 口令传输 | 前端每次提交实时取 `/auth/public-key`，用 **SM2 公钥加密**；与登录同一条链路，不新开明文入口 |
+| 口令校验 | 服务端 SM2 解密后校验 8~64 位且含字母与数字（前端校验之外再做一次，防绕过页面直调接口） |
+| 口令存储 | `Sm3Util.randomSalt()` 生成 16 位随机盐 + `SM3(明文+盐)` 64 位摘要，与 `sql/02-data.sql` 种子账号同口径 |
+| 写库 | 同一事务内插 `sys_user` 与 `sys_user_role`；`create_time` 交给数据库默认值 |
+| 默认角色 | **OPERATOR（运维人员）**，`device:read` / `alarm:read` / `alarm:handle` / `overview:read` |
+| 角色来源 | 按 `role_code` 查 `sys_role`，**不硬编码 `role_id`**；可选 VIEWER / ADMIN，选 ADMIN 时前端二次确认、后端记 WARN |
+| 响应 | 回显 userId、角色名与实际权限码，便于管理员核对 |
+
+**「一般的应该有的管理权限」= OPERATOR**：能看设备、能读告警、能处置告警、能看概览；
+不含 `device:write` / `device:delete`，也不含标记误报、复原告警、新增用户。
+新账号默认最小权限，需要更高权限由管理员显式选角色，而不是一建出来就是第二个超级管理员。
+
+两个容易踩的边界已在代码里处理：
+
+- **查重必须包含逻辑删除记录**：`sys_user.uk_username` 是唯一索引，不认 `del_flag`。
+  若用 `BaseMapper.selectOne`（自动追加 `del_flag=0`）判重，删过的账号能通过 Java 校验，
+  却在 INSERT 时撞唯一索引抛 500。所以 `countByUsernameAny` 是原生 SQL 不带软删除条件。
+- **事务不能加在 `AuthService` 上**：`login` 明确不能加事务（否则「失败次数 +1」被回滚，
+  暴力破解防护失效），而新增用户必须两表同事务。两种相反约束放进同一个类，
+  迟早有人给类上加一个 `@Transactional` 把登录拖进去，所以拆成独立 `UserAdminService` Bean。
+
+列表 VO 刻意不含 `password` / `salt` / `phone`——列表接口最容易被忽略，却是泄漏面最大的地方。
+
+### 25.5 前端入口
+
+| 入口 | 位置 | 可见性 |
+|---|---|---|
+| 侧边栏「系统管理 → 用户管理」 | `SideMenu.vue` 新增分组 | `v-if="user.isAdmin"` |
+| 顶栏头像下拉「新增用户」 | `AppHeader.vue` → `/users?create=1` | `v-if="user.isAdmin"`，页面挂载后自动开弹窗 |
+| 路由 `/users` | `router/index.js`，`meta.requiresAdmin` | 守卫放在 `restore()` **之后**（刷新时 roles 还是空的，放前面会把刚恢复会话的管理员挡回概览页） |
+
+### 25.6 实测证据（2026-12-02 16:00 ~ 16:06）
+
+`output/verify/verify-batch-users.mjs`（临时脚本，不入库）走真实
+SM2 + 滑块 ticket + JWT 链路，**20 / 20 项通过**：
+
+- 用户列表 ADMIN 可见 2 个账号、OPERATOR 被拒 `code=403`；
+- ADMIN 新增 `demo_ops_01`（默认 OPERATOR，权限 4 项），数据库核对
+  `sys_user` + `sys_user_role` + `sys_role` 三表落库、salt 16 位、摘要 64 位、状态 1；
+  重复账号 `40901`、OPERATOR 新增被拒 `403`；**用新账号真实登录成功**且 `roles=[OPERATOR]`
+  （这一条同时证明 SM3 摘要与盐的口径正确）；
+- 批量确认 6/6、批量处置 6/6、OPERATOR 批量确认放行、
+  OPERATOR 批量复原 / 批量误报均 `403`；
+- 混合批次（3 条未闭环 + 2 条已处置）执行 `restore`：
+  `total=5 success=2 failed=3`，失败项逐条给出「该告警尚未闭环，无需复原」——
+  证明不整体回滚、逐条结果可用；
+- 批量误报 2/2 → 批量复原 2/2；单条复原接口 `code=0`；
+  复原后 `confirm_time / handle_time / handler_id / handle_remark` 全部为 NULL；
+- 测试产生的状态变化已还原，残留终态记录 **0**。
+
+无头 Chrome CDP 实渲染（1600×900）截图：
+`docs/images/alarm-batch.png`、`alarm-batch-selected.png`、
+`user-manage.png`、`user-create-dialog.png`。
+DOM 断言：报警页 10 行、批量栏初始隐藏、全选后显示「已选 10 条」及 4 个动作按钮；
+侧边栏出现「系统管理 / 用户管理」；用户管理页 3 行、新增弹窗 6 个字段、角色默认「运维人员」。
+页面无 JS 异常（仅浏览器自动请求 `favicon.ico` 的一条 404 噪音）。
+
+> 演示账号说明：`demo_ops_01 / Demo2026ops` 是本轮验证时**通过新增用户接口真实写入**的账号，
+> 不属于 `sql/02-data.sql` 的种子数据，用来证明「添加后写入数据库」这条链路可复现。
+> 不需要的话可在数据库里逻辑删除（`UPDATE sys_user SET del_flag=1`）。
+
 

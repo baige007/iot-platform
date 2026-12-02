@@ -17,8 +17,11 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 告警业务逻辑：查询、统计与处置流转。
@@ -177,6 +180,133 @@ public class AlarmService {
                 .set(AlarmRecord::getHandleRemark, remark.trim()));
         ensureAffected(affected, "标记误报");
         log.info("告警标记误报 id={} 操作人={} 说明={}", id, userId, remark);
+    }
+
+    /* ==================== 复原与批量处理 ==================== */
+
+    /**
+     * 批量复原（终态回退）：已处置 / 误报 → 待处理。
+     *
+     * <p>这是整个状态机里唯一允许「往回走」的动作，专用于纠正误操作
+     * （点错了处置完成、把真实告警标成误报）。约束有三条：
+     * <ol>
+     *   <li>只对终态 2 / 3 生效，待处理 / 处置中的记录会被拒绝，避免把正常的
+     *       处置流程打断；</li>
+     *   <li>调用方必须是 ADMIN（在 Controller / batch 里校验）；</li>
+     *   <li>清空确认时间、处置时间、处置人、处置说明——只改 status 会留下一条
+     *       「现在是待处理，但时间线上写着已处置」的自相矛盾记录。</li>
+     * </ol>
+     * 记 WARN 而不是 INFO：这是改写历史的操作，日志里要能被单独筛出来。
+     */
+    public void restore(Long id, Long userId) {
+        AlarmRecord record = mustExist(id);
+        if (!isClosed(record.getStatus())) {
+            throw new BizException(ResultCode.STATE_CONFLICT, "该告警尚未闭环，无需复原");
+        }
+
+        int affected = alarmMapper.update(null, Wrappers.<AlarmRecord>lambdaUpdate()
+                .eq(AlarmRecord::getId, id)
+                .in(AlarmRecord::getStatus, List.of(AlarmRecord.STATUS_HANDLED, AlarmRecord.STATUS_FALSE))
+                .set(AlarmRecord::getStatus, AlarmRecord.STATUS_PENDING)
+                .set(AlarmRecord::getConfirmTime, null)
+                .set(AlarmRecord::getHandleTime, null)
+                .set(AlarmRecord::getHandlerId, null)
+                .set(AlarmRecord::getHandleRemark, null));
+        ensureAffected(affected, "复原");
+        log.warn("告警复原（终态回退）id={} 原状态={} 操作人={}", id, record.getStatus(), userId);
+    }
+
+    /**
+     * 批量处理：确认 / 处置 / 标记误报 / 复原。
+     *
+     * <h3>为什么不加 {@code @Transactional}</h3>
+     * 批量场景下「整批回滚」是错误语义：用户勾了 20 条，其中 3 条已被别人抢先处置，
+     * 正确结果是 <b>17 条成功 + 3 条明确告知原因</b>；如果包在一个事务里，
+     * 第 18 条抛异常会让前面 17 条全部回滚，用户看到的是「一条都没处理」，
+     * 而且完全不知道该重选哪些。
+     *
+     * <p>逐条复用上面四个单条方法，每条都是「带条件的 UPDATE」自身原子，
+     * 不需要事务也已经保证并发安全；代价是 N 条记录 2N 次 SQL（先查存在与状态，再更新），
+     * 在上限 200 条的约束下完全可接受，换来的是<b>与单条操作完全一致的状态语义</b>——
+     * 不会出现「单条点处置能过、批量点同一条却被放过」这种两套规则。
+     *
+     * @param request 动作、ids 与可选说明
+     * @param userId  操作人（网关注入）
+     * @param admin   是否管理员，由网关角色头判定
+     */
+    public AlarmDto.BatchResult batch(AlarmDto.BatchRequest request, Long userId, boolean admin) {
+        String action = request.getAction() == null ? "" : request.getAction().trim().toLowerCase(Locale.ROOT);
+        boolean confirm = "confirm".equals(action);
+        boolean handle = "handle".equals(action);
+        boolean falseAlarm = "false-alarm".equals(action);
+        boolean restore = "restore".equals(action);
+        if (!(confirm || handle || falseAlarm || restore)) {
+            throw new BizException(ResultCode.PARAM_INVALID,
+                    "不支持的批量操作：" + request.getAction());
+        }
+
+        // 权限按动作粒度判定，所以放在这里而不是 Controller：
+        // 确认 / 处置沿用单条接口的口径（登录用户即可），误报 / 复原收口到 ADMIN
+        if ((falseAlarm || restore) && !admin) {
+            String label = falseAlarm ? "批量标记误报" : "批量复原";
+            throw new BizException(ResultCode.FORBIDDEN, "没有权限执行「" + label + "」，请联系管理员");
+        }
+
+        String remark = request.getRemark() == null ? "" : request.getRemark().trim();
+        if ((handle || falseAlarm) && !StringUtils.hasText(remark)) {
+            throw new BizException(ResultCode.PARAM_INVALID, "批量处置 / 标记误报必须填写说明");
+        }
+
+        // 去重且保序：前端重复勾选、手工拼 ids 都不该让同一条被处理两次；
+        // 顺便丢掉 null，避免 selectById(null) 抛框架异常打断整批
+        Set<Long> unique = new LinkedHashSet<>();
+        for (Long id : request.getIds()) {
+            if (id != null && id > 0) {
+                unique.add(id);
+            }
+        }
+        if (unique.isEmpty()) {
+            throw new BizException(ResultCode.PARAM_INVALID, "请选择有效的告警");
+        }
+
+        List<AlarmDto.BatchItem> items = new ArrayList<>(unique.size());
+        int success = 0;
+        for (Long id : unique) {
+            AlarmDto.BatchItem item = new AlarmDto.BatchItem();
+            item.setId(id);
+            try {
+                if (confirm) {
+                    confirm(id, userId);
+                } else if (handle) {
+                    handle(id, remark, userId);
+                } else if (falseAlarm) {
+                    markFalseAlarm(id, remark, userId);
+                } else {
+                    restore(id, userId);
+                }
+                item.setSuccess(true);
+                item.setMessage("成功");
+                success++;
+            } catch (BizException e) {
+                // 业务失败（状态冲突 / 不存在 / 权限）逐条记录，不打断其余记录
+                item.setSuccess(false);
+                item.setMessage(e.getMessage());
+            } catch (Exception e) {
+                log.error("告警批量处理异常 action={} id={}", action, id, e);
+                item.setSuccess(false);
+                item.setMessage("处理失败，请稍后重试");
+            }
+            items.add(item);
+        }
+
+        AlarmDto.BatchResult result = new AlarmDto.BatchResult();
+        result.setTotal(unique.size());
+        result.setSuccess(success);
+        result.setFailed(unique.size() - success);
+        result.setItems(items);
+        log.info("告警批量处理 action={} 总数={} 成功={} 失败={} 操作人={}",
+                action, result.getTotal(), success, result.getFailed(), userId);
+        return result;
     }
 
     /* ==================== 内部方法 ==================== */

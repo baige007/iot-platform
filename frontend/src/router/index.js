@@ -49,6 +49,14 @@ const routes = [
         name: 'monitor',
         component: () => import('@/views/monitor/MonitorView.vue'),
         meta: { title: '监测详情', icon: 'TrendCharts' }
+      },
+      {
+        path: 'users',
+        name: 'users',
+        component: () => import('@/views/system/UserView.vue'),
+        // requiresAdmin 只是界面层的第一道闸：后端 /api/v1/auth/users 同样校验 ADMIN，
+        // 直接敲 URL 或伪造请求都过不了后端
+        meta: { title: '用户管理', icon: 'User', requiresAdmin: true }
       }
     ]
   },
@@ -87,6 +95,12 @@ router.beforeEach(async (to) => {
     if (!ok) {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
+  }
+
+  // 角色判断必须放在 restore 之后：刷新时 roles 还是空的，
+  // 放在前面会把刚恢复会话的管理员也挡回概览页
+  if (to.meta.requiresAdmin && !user.isAdmin) {
+    return { path: '/overview' }
   }
   return true
 })

@@ -65,7 +65,38 @@
         <el-button :icon="RefreshLeft" @click="resetQuery">重置</el-button>
       </div>
 
+      <!-- 批量操作栏：勾选后才出现，不占常驻空间。
+           四个动作对应后端同一个 /batch 接口，逐条执行、逐条返回结果 -->
+      <div v-if="selected.length" class="batch-bar">
+        <span class="batch-count">已选 <b>{{ selected.length }}</b> 条</span>
+        <el-button size="small" type="primary" plain :loading="batchBusy" @click="confirmBatch('confirm', '批量确认')">
+          批量确认
+        </el-button>
+        <el-button size="small" type="primary" :loading="batchBusy" @click="openBatch('handle', '批量处置')">
+          批量处置
+        </el-button>
+        <el-tooltip :disabled="user.isAdmin" content="批量标记误报仅管理员可操作" placement="top">
+          <span>
+            <el-button size="small" type="warning" plain :disabled="!user.isAdmin" :loading="batchBusy"
+                       @click="openBatch('false-alarm', '批量标记误报')">
+              批量误报
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-tooltip :disabled="user.isAdmin" content="批量复原仅管理员可操作" placement="top">
+          <span>
+            <el-button size="small" :disabled="!user.isAdmin" :loading="batchBusy"
+                       @click="confirmBatch('restore', '批量复原')">
+              批量复原
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-button size="small" link @click="clearSelection">清空选择</el-button>
+        <span class="batch-hint">逐条执行：状态不符或已被他人处理的会单独列出，不影响其余记录</span>
+      </div>
+
       <el-table
+        ref="tableRef"
         v-loading="loading"
         :data="rows"
         size="small"
@@ -73,7 +104,11 @@
         border
         stripe
         row-key="id"
+        @selection-change="onSelectionChange"
       >
+        <!-- 不加 reserve-selection：翻页后若还留着上一页的勾选，
+             用户很容易在不知情的情况下把看不见的记录一起处置掉 -->
+        <el-table-column type="selection" width="42" align="center" />
         <el-table-column label="级别" width="86" align="center">
           <template #default="{ row }">
             <span class="lv" :class="levelClass(row.level)">{{ levelText(row.level) }}</span>
@@ -151,6 +186,14 @@
                 </span>
               </el-tooltip>
             </template>
+            <!-- 复原是终态回退，只给管理员，且需要二次确认 -->
+            <el-button
+              v-if="user.isAdmin && isClosed(row.status)"
+              link
+              type="info"
+              size="small"
+              @click="onRestore(row)"
+            >复原</el-button>
             <el-button link size="small" @click="openDetail(row)">详情</el-button>
           </template>
         </el-table-column>
@@ -243,11 +286,7 @@
 
     <!-- 处置 / 误报共用一个弹窗：两者结构一样，只差标题、必填校验与接口 -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="520px" destroy-on-close>
-      <p class="dlg-tip">
-        {{ dialogMode === 'handle'
-          ? `确认「${active?.deviceName}」的告警已处理完毕？说明会记入处置记录，事后可追溯。`
-          : '标记误报后该告警计入误报统计，不再计入处置率。请确认确实是误报。' }}
-      </p>
+      <p class="dlg-tip">{{ dialogTip }}</p>
 
       <div class="chips">
         <span
@@ -277,14 +316,15 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Bell, CircleCheck, Clock, Refresh, RefreshLeft, Search, Timer, Warning
 } from '@element-plus/icons-vue'
 import {
-  confirmAlarm, fetchAlarm, fetchAlarmPage, fetchAlarmStats, handleAlarm, markAlarmFalse
+  batchAlarms, confirmAlarm, fetchAlarm, fetchAlarmPage, fetchAlarmStats,
+  handleAlarm, markAlarmFalse, restoreAlarm
 } from '@/api/alarm'
 import { metricLabel, metricText } from '@/utils/metrics'
 import { useUserStore } from '@/stores/user'
@@ -339,6 +379,13 @@ const active = ref(null)
 const remark = ref('')
 const submitting = ref(false)
 
+/* 批量：选中行、请求进行中标记、弹窗当前是否处于批量模式 */
+const tableRef = ref(null)
+const selected = ref([])
+const batchBusy = ref(false)
+const batchAction = ref(null)
+const batchLabel = ref('')
+
 /* ---------------- 计算属性 ---------------- */
 
 const openCount = computed(() => (stats.value.pending || 0) + (stats.value.processing || 0))
@@ -352,7 +399,22 @@ const statCards = computed(() => [
   { key: 'avg', label: '平均处置时长', value: durationText(stats.value.avgHandleMinutes), hint: '仅统计已闭环样本', tone: 'tone-ok', icon: CircleCheck }
 ])
 
-const dialogTitle = computed(() => (dialogMode.value === 'handle' ? '处置告警' : '标记误报'))
+const dialogTitle = computed(() =>
+  batchAction.value
+    ? batchLabel.value
+    : (dialogMode.value === 'handle' ? '处置告警' : '标记误报'))
+
+const dialogTip = computed(() => {
+  if (batchAction.value) {
+    const n = selected.value.length
+    return batchAction.value === 'handle'
+      ? `将对已选的 ${n} 条告警执行处置，同一份说明写入每条的处置记录；已闭环或状态冲突的会自动跳过。`
+      : `将对已选的 ${n} 条告警标记误报，计入误报统计；已闭环或状态冲突的会自动跳过。`
+  }
+  return dialogMode.value === 'handle'
+    ? `确认「${active.value?.deviceName}」的告警已处理完毕？说明会记入处置记录，事后可追溯。`
+    : '标记误报后该告警计入误报统计，不再计入处置率。请确认确实是误报。'
+})
 
 const quickReasons = computed(() =>
   dialogMode.value === 'handle'
@@ -478,7 +540,100 @@ function onOnlyOpenChange(val) {
   search()
 }
 
-/* ---------------- 操作 ---------------- */
+/* ---------------- 批量操作 ---------------- */
+
+function onSelectionChange(rows) {
+  selected.value = rows
+}
+
+function clearSelection() {
+  tableRef.value?.clearSelection()
+  selected.value = []
+}
+
+function selectedIds() {
+  return selected.value.map((r) => r.id)
+}
+
+/**
+ * 展示逐条结果。
+ *
+ * <p>后端不会因为其中一条失败就整批回滚，所以「成功 17 / 失败 3」是正常结果。
+ * 只报一个总数会让用户以为另外 3 条也成功了，必须把失败原因列出来。
+ * 用 VNode 拼列表而不是拼 HTML 字符串，避免把后端文案当 HTML 注入。
+ */
+function showBatchResult(res, label) {
+  const failed = (res.items || []).filter((i) => !i.success)
+  if (!failed.length) {
+    ElMessage.success(`${label}完成：成功 ${res.success} 条`)
+    return
+  }
+  const lines = failed.slice(0, 12).map((i) => h('li', `#${i.id}  ${i.message}`))
+  if (failed.length > 12) {
+    lines.push(h('li', `… 另有 ${failed.length - 12} 条未成功`))
+  }
+  ElMessageBox.alert(
+    h('div', [
+      h('p', { style: 'margin:0 0 8px' },
+        `${label}完成：成功 ${res.success} 条，失败 ${res.failed} 条。未成功的记录保持原状态，可刷新后重试。`),
+      h('ul', { style: 'margin:0;padding-left:18px;max-height:220px;overflow:auto' }, lines)
+    ]),
+    '批量处理结果',
+    { confirmButtonText: '知道了', type: 'warning' }
+  )
+}
+
+async function runBatch(action, label, remarkText) {
+  const ids = selectedIds()
+  if (!ids.length) {
+    ElMessage.warning('请先选择告警')
+    return
+  }
+  batchBusy.value = true
+  try {
+    const payload = { action, ids }
+    if (remarkText) {
+      payload.remark = remarkText
+    }
+    const res = await batchAlarms(payload)
+    showBatchResult(res, label)
+    reloadAll()
+    clearSelection()
+  } catch (e) {
+    // 拦截器已弹提示（403 越权 / 400 参数 / 409 冲突），刷新对齐状态即可
+    reloadAll()
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+/** 确认 / 复原：不需要说明，但都要先讲清楚会改动什么再让用户点 */
+async function confirmBatch(action, label) {
+  const n = selected.value.length
+  const extra = action === 'restore'
+    ? '复原会把「已处置 / 误报」退回「待处理」，并清空确认时间、处置人与处置说明；尚未闭环的记录会被跳过。'
+    : '确认会把「待处理」置为「处置中」，责任人记为当前登录账号；其他状态的记录会被跳过。'
+  try {
+    await ElMessageBox.confirm(`已选 ${n} 条告警。${extra}`, label, {
+      type: action === 'restore' ? 'warning' : 'info',
+      confirmButtonText: '确定执行',
+      cancelButtonText: '取消'
+    })
+  } catch (e) {
+    return
+  }
+  await runBatch(action, label)
+}
+
+/** 处置 / 误报：复用单条弹窗收一份统一说明，再提交给批量接口 */
+function openBatch(action, label) {
+  batchAction.value = action
+  batchLabel.value = label
+  remark.value = ''
+  dialogVisible.value = true
+}
+
+/* ---------------- 单条操作 ---------------- */
 
 async function onConfirm(row) {
   try {
@@ -501,6 +656,7 @@ async function onConfirm(row) {
 }
 
 function openHandle(row) {
+  batchAction.value = null
   active.value = row
   dialogMode.value = 'handle'
   remark.value = ''
@@ -508,6 +664,7 @@ function openHandle(row) {
 }
 
 function openFalse(row) {
+  batchAction.value = null
   active.value = row
   dialogMode.value = 'false'
   remark.value = ''
@@ -522,20 +679,46 @@ async function submit() {
   }
   submitting.value = true
   try {
-    if (dialogMode.value === 'handle') {
+    if (batchAction.value) {
+      await runBatch(batchAction.value, batchLabel.value, text)
+      dialogVisible.value = false
+      batchAction.value = null
+    } else if (dialogMode.value === 'handle') {
       await handleAlarm(active.value.id, text)
       ElMessage.success('处置完成')
+      dialogVisible.value = false
+      reloadAll()
     } else {
       await markAlarmFalse(active.value.id, text)
       ElMessage.success('已标记为误报')
+      dialogVisible.value = false
+      reloadAll()
     }
-    dialogVisible.value = false
-    reloadAll()
   } catch (e) {
     // 409 说明别人抢先改了状态，刷新即可对齐
     reloadAll()
   } finally {
     submitting.value = false
+  }
+}
+
+/** 单条复原：终态回退，管理员专属，二次确认后调用后端同一份 restore 逻辑 */
+async function onRestore(row) {
+  try {
+    await ElMessageBox.confirm(
+      `复原「${row.deviceName}」的这条告警？将退回「待处理」，并清空确认时间、处置人与处置说明。`,
+      '复原告警',
+      { type: 'warning', confirmButtonText: '确定复原', cancelButtonText: '取消' }
+    )
+  } catch (e) {
+    return
+  }
+  try {
+    await restoreAlarm(row.id)
+    ElMessage.success('已复原为待处理')
+    reloadAll()
+  } catch (e) {
+    reloadAll()
   }
 }
 
@@ -673,6 +856,37 @@ onMounted(async () => {
 
 .f-range {
   width: 340px !important;
+}
+
+/* 批量操作栏：只在勾选后出现，用浅蓝底和筛选区区分开 */
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border: 1px solid #c2d4ff;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #f2f6ff, #fbfcff);
+}
+
+.batch-count {
+  font-size: 12.5px;
+  color: var(--ink-700);
+  margin-right: 4px;
+}
+
+.batch-count b {
+  color: var(--brand-600);
+  font-size: 16px;
+  margin: 0 2px;
+}
+
+.batch-hint {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-300);
 }
 
 .cell-name {

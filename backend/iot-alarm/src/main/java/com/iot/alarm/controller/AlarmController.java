@@ -100,6 +100,39 @@ public class AlarmController {
     }
 
     /**
+     * 单条复原：已处置 / 误报 → 待处理。仅管理员可操作。
+     *
+     * <p>与批量复原共用 {@link AlarmService#restore}，保证单条和批量走的是同一套规则。
+     */
+    @PostMapping("/{id}/restore")
+    public R<Void> restore(@PathVariable Long id,
+                           @RequestHeader(value = AuthHeaders.USER_ID, required = false) String userId,
+                           @RequestHeader(value = AuthHeaders.ROLES, required = false) String roles) {
+        OperatorSupport.requireAdmin(roles, "复原告警");
+        alarmService.restore(id, OperatorSupport.requireUserId(userId));
+        return R.ok(null, "已复原为待处理");
+    }
+
+    /**
+     * 批量处理：确认 / 处置 / 标记误报 / 复原，一次请求处理最多 200 条。
+     *
+     * <p>权限不在这里统一收口，而是按 {@code action} 下沉到 Service：
+     * 确认与处置对登录用户开放，标记误报与复原仅 ADMIN。
+     * 返回一个逐条结果列表，前端能把「哪几条没成功、为什么」直接展示出来。
+     *
+     * <p>注意顺序仍是「参数校验 → 业务逻辑」：{@code @Valid} 在进入方法体前执行，
+     * 所以非管理员提交非法 ids 时拿到的是 400 而不是 403（与设备模块同一口径）。
+     */
+    @PostMapping("/batch")
+    public R<AlarmDto.BatchResult> batch(@Valid @RequestBody AlarmDto.BatchRequest request,
+                                         @RequestHeader(value = AuthHeaders.USER_ID, required = false) String userId,
+                                         @RequestHeader(value = AuthHeaders.ROLES, required = false) String roles) {
+        return R.ok(alarmService.batch(request,
+                OperatorSupport.requireUserId(userId),
+                OperatorSupport.isAdmin(roles)), "批量处理完成");
+    }
+
+    /**
      * 告警趋势：供监测概览的折线图使用。
      *
      * @param days 回溯天数，默认 7

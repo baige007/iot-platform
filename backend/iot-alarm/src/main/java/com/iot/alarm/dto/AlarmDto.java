@@ -1,12 +1,14 @@
 package com.iot.alarm.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.springframework.format.annotation.DateTimeFormat;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 告警相关 DTO 集中定义。
@@ -71,6 +73,31 @@ public final class AlarmDto {
     public static class HandleRequest {
 
         @NotBlank(message = "请填写处置说明")
+        @Size(max = 500, message = "处置说明不能超过 500 字")
+        private String remark;
+    }
+
+    /**
+     * 批量处理请求。
+     *
+     * <p>把四种动作收进<b>一个</b>接口而不是开四个 URL：前端只需要一个批量按钮组，
+     * 后端也只维护一处「ids 校验 / 上限 / 结果汇总」。动作本身用字符串而不是枚举，
+     * 是为了让未知动作走业务异常（400 + 明确文案），而不是 Jackson 反序列化失败的
+     * 框架异常（前端只能看到一句「请求格式错误」）。
+     *
+     * <p>{@code action} 取值：{@code confirm} / {@code handle} / {@code false-alarm} / {@code restore}。
+     */
+    @Data
+    public static class BatchRequest {
+
+        @NotEmpty(message = "请至少选择一条告警")
+        @Size(max = 200, message = "单次最多处理 200 条告警，请分批操作")
+        private List<Long> ids;
+
+        @NotBlank(message = "请指定批量操作类型")
+        private String action;
+
+        /** 处置 / 标记误报必填；确认与复原忽略该字段 */
         @Size(max = 500, message = "处置说明不能超过 500 字")
         private String remark;
     }
@@ -207,5 +234,37 @@ public final class AlarmDto {
 
         /** 该设备出现过的最高等级，用于给排行上色 */
         private int maxLevel;
+    }
+
+    /**
+     * 批量处理结果。
+     *
+     * <p>批量接口<b>必须逐条返回</b>，不能只回一个「成功 17 条」：
+     * 用户勾了 20 条，其中 3 条被别人抢先处置了，他需要知道具体是哪 3 条、
+     * 为什么没成功，否则只能整页刷新自己猜。
+     */
+    @Data
+    public static class BatchResult {
+
+        /** 去重后的请求条数 */
+        private int total;
+
+        private int success;
+
+        private int failed;
+
+        private List<BatchItem> items;
+    }
+
+    /** 批量结果中的单条明细 */
+    @Data
+    public static class BatchItem {
+
+        private Long id;
+
+        private boolean success;
+
+        /** 成功时是简短结果，失败时是可直接展示给用户的原因 */
+        private String message;
     }
 }

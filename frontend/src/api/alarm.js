@@ -40,6 +40,25 @@ export function markAlarmFalse(id, remark) {
   return request({ url: `/api/v1/alarms/${id}/false-alarm`, method: 'post', data: { remark } })
 }
 
+/** 单条复原：已处置 / 误报 → 待处理，仅管理员 */
+export function restoreAlarm(id) {
+  return request({ url: `/api/v1/alarms/${id}/restore`, method: 'post' })
+}
+
+/**
+ * 批量处理。
+ *
+ * <p>一次请求最多 200 条，服务端逐条执行并返回明细：
+ * 已闭环的、不存在的、并发被抢先处理的都会单独标失败并给出原因，
+ * 不会因为其中一条失败就整批回滚。
+ *
+ * @param {{action: 'confirm'|'handle'|'false-alarm'|'restore', ids: number[], remark?: string}} payload
+ * @returns {{total:number, success:number, failed:number, items:Array<{id:number,success:boolean,message:string}>}}
+ */
+export function batchAlarms(payload) {
+  return request({ url: '/api/v1/alarms/batch', method: 'post', data: payload })
+}
+
 /**
  * 告警趋势（按天或按小时）。
  *

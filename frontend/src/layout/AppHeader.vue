@@ -35,7 +35,8 @@
             <el-dropdown-item disabled>
               角色：{{ user.roles.join('、') || '—' }}
             </el-dropdown-item>
-            <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
+            <el-dropdown-item v-if="user.isAdmin" divided command="add-user">新增用户</el-dropdown-item>
+            <el-dropdown-item :divided="!user.isAdmin" command="logout">退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -93,6 +94,12 @@ onBeforeUnmount(() => {
 /* ---------- 用户操作 ---------- */
 
 async function onCommand(command) {
+  // 顶栏直接跳用户管理并带上 create=1，页面挂载后自动打开新增弹窗，
+  // 省掉「先找到菜单 → 再点新增」两步
+  if (command === 'add-user') {
+    router.push('/users?create=1')
+    return
+  }
   if (command !== 'logout') {
     return
   }
