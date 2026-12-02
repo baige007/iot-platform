@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: iot-simulator
+  # 模拟器只读设备台账，不起 web 容器
+  main:
+    web-application-type: none
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${IOT_DB_HOST:127.0.0.1}:${IOT_DB_PORT:13306}/${IOT_DB_NAME:iot_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${IOT_DB_USER:iot}
+    password: ${IOT_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 3
+      minimum-idle: 1
+
+sim:
+  broker-url: tcp://127.0.0.1:1883
+  client-id-prefix: iot-simulator
+  # 演示用 5 秒一轮；现场设备的实际上报周期通常是 30–300 秒
+  interval-seconds: 5
+  fault-rate: 0.02
+  fault-ticks: 24
+  once: false
+  # 留空表示模拟台账里的全部设备
+  device-nos: ""
+
+logging:
+  level:
+    root: warn
+    com.iot: info
+  pattern:
+    console: "%d{HH:mm:ss} %-5level %msg%n"

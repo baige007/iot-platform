@@ -1,0 +1,64 @@
+server:
+  # 8081 认证 / 8082 设备 / 8084 告警 / 8085 数据接入。
+  # 为什么不是 8083：宿主机 8083 已经被 EMQX 容器占用
+  # （compose 里 "8083:8083" 是 MQTT over WebSocket，留给前端调试用），
+  # 服务起在 8083 会直接 "Port 8083 was already in use" 并退出。
+  # 服务间通过 Nacos 服务名互访，端口只在本机调试时才需要记住。
+  port: 8084
+  shutdown: graceful
+
+spring:
+  application:
+    name: iot-alarm
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${IOT_DB_HOST:127.0.0.1}:${IOT_DB_PORT:13306}/${IOT_DB_NAME:iot_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${IOT_DB_USER:iot}
+    password: ${IOT_DB_PASSWORD}
+    hikari:
+      # 告警服务的读多写少，池子比设备服务再小一号即可
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+      config:
+        # 与其它服务保持一致：本地配置优先，避免 Nacos 没起时服务起不来
+        enabled: false
+  data:
+    redis:
+      host: ${IOT_REDIS_HOST:127.0.0.1}
+      port: ${IOT_REDIS_PORT:6379}
+      password: ${IOT_REDIS_PASSWORD}
+      database: 0
+      timeout: 3s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      # 告警表没有 del_flag：告警是审计数据，只允许流转不允许删除
+      logic-delete-field: null
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    com.iot: debug
+    org.springframework.cloud: warn

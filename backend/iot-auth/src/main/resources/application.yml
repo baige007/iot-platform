@@ -1,0 +1,72 @@
+server:
+  port: 8081
+  shutdown: graceful
+
+spring:
+  application:
+    name: iot-auth
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # serverTimezone 必须显式指定，否则 MySQL 8 会按 UTC 解析 DATETIME，
+    # 表现为「存进去 15:00，查出来 07:00」这类时区漂移问题
+    # 端口用 13306 而不是 3306：本机自带 MySQL80 服务占用了 IPv4 的 3306，
+    # 容器的端口转发只能绑到 IPv6，程序连 127.0.0.1:3306 会打到原生 MySQL 上。
+    url: jdbc:mysql://${IOT_DB_HOST:127.0.0.1}:${IOT_DB_PORT:13306}/${IOT_DB_NAME:iot_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${IOT_DB_USER:iot}
+    password: ${IOT_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 5000
+  data:
+    redis:
+      host: ${IOT_REDIS_HOST:127.0.0.1}
+      port: ${IOT_REDIS_PORT:6379}
+      password: ${IOT_REDIS_PASSWORD}
+      database: 0
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+      config:
+        # 第一版先用本地 application.yml，配置中心留到网关接通后统一接管。
+        # 关掉是为了避免 Boot 3.x 的 spring.config.import 校验在启动时直接报错。
+        enabled: false
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    # dev 环境打印 SQL，方便排查；prod 必须关掉（会拖慢并泄露参数）
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      logic-delete-field: delFlag
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+iot:
+  jwt:
+    # 由 tools/secrets.mjs 生成强随机值，经 start-all.bat 注入；仓库内不含明文
+    secret: ${IOT_JWT_SECRET}
+    ttl-seconds: 7200
+  captcha:
+    ttl-seconds: 180
+    # 允许的像素误差，越大越宽松
+    tolerance: 6
+
+logging:
+  level:
+    com.iot: debug
+    org.springframework.cloud: warn

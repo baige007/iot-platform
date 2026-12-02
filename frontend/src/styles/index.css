@@ -1,0 +1,127 @@
+/* ============ 全局变量与基础重置 ============ */
+
+:root {
+  /* 主色：深蓝科技风。Element Plus 的主色变量跟着改，组件才会统一 */
+  --brand-600: #1e5eff;
+  --brand-500: #2b6cff;
+  --brand-400: #5b8dff;
+  --brand-50: #eef3ff;
+
+  --ink-900: #0b1a33;
+  --ink-700: #24344d;
+  --ink-500: #5a6b85;
+  --ink-300: #9aa8bd;
+
+  --bg-page: #f4f6fb;
+  --bg-panel: #ffffff;
+  --line: #e6eaf2;
+
+  --ok: #12b76a;
+  --warn: #f79009;
+  --danger: #f04438;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+
+  --shadow-card: 0 8px 30px rgba(16, 37, 74, 0.08);
+  --shadow-float: 0 18px 50px rgba(9, 26, 58, 0.18);
+
+  --el-color-primary: #1e5eff;
+  --el-color-primary-light-3: #5b8dff;
+  --el-color-primary-light-5: #8fb2ff;
+  --el-color-primary-light-7: #c2d4ff;
+  --el-color-primary-light-8: #d8e3ff;
+  --el-color-primary-light-9: #eef3ff;
+  --el-color-primary-dark-2: #1848cc;
+  --el-border-radius-base: 8px;
+  --el-font-size-base: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  color: var(--ink-900);
+  background: var(--bg-page);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 数字等宽：仪表盘里的数值跳动时不会左右抖 */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* 通用卡片 */
+.panel {
+  background: var(--bg-panel);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  padding: 18px 20px;
+}
+
+/* 页面标题 */
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.page-head .sub {
+  color: var(--ink-500);
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+/* 占位页统一样式：说明本模块在哪个步骤实现 */
+.todo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink-500);
+  font-size: 14px;
+  line-height: 1.9;
+}
+
+.todo strong {
+  color: var(--ink-900);
+}
+
+/* 滚动条细一点，右侧内容区不会显得笨重 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c9d3e4;
+  border-radius: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

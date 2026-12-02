@@ -1,0 +1,62 @@
+# ---- 环境与密钥（真实值一律不入库）----
+# 仓库里只保留 .env.example / secrets.example.json 这两个空模板
+.env
+.env.*
+!.env.example
+!.env.*.example
+deploy/.env
+deploy/.env.*
+!deploy/.env.example
+frontend/.env.local
+frontend/.env.*.local
+*.local.yml
+*.local.yaml
+
+# 本地密钥保险箱：明文、密文、主口令、注入脚本都在本机，绝不提交
+deploy/secrets.plain.json
+deploy/secrets.enc.json
+deploy/.secrets.key
+deploy/local-env.bat
+deploy/*.enc
+deploy/*.key
+*.enc
+
+# 明确放行三个模板（上面的通配规则可能会误伤）
+!frontend/.env.example
+!deploy/.env.example
+!deploy/secrets.example.json
+
+# 文档生成流水线中间稿（内含演示账号明文，且不是交付物）
+output/
+docs/.slidep/
+# Office / WPS 打开文档时产生的临时锁文件
+~$*
+# Python 字节码
+__pycache__/
+*.pyc
+
+# ---- Java ----
+target/
+*.class
+*.jar
+*.war
+!.mvn/wrapper/maven-wrapper.jar
+.mvn/wrapper/maven-wrapper.properties
+
+# ---- 前端 ----
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+
+# ---- 日志与临时文件 ----
+logs/
+*.log
+*.tmp

@@ -1,0 +1,63 @@
+server:
+  # 8081 被认证服务占用，8082 给设备服务；服务间通过 Nacos 服务名互相访问，
+  # 端口只在本机调试时才有意义
+  port: 8082
+  shutdown: graceful
+
+spring:
+  application:
+    name: iot-device
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${IOT_DB_HOST:127.0.0.1}:${IOT_DB_PORT:13306}/${IOT_DB_NAME:iot_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${IOT_DB_USER:iot}
+    password: ${IOT_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 12
+      minimum-idle: 2
+      connection-timeout: 5000
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+      config:
+        enabled: false
+  data:
+    redis:
+      # 设备统计与地图点位走短 TTL 缓存：地图每次拖动都会请求一次，
+      # 不加缓存的话 2000 个点位的聚合统计会直接打到 MySQL 上
+      host: ${IOT_REDIS_HOST:127.0.0.1}
+      port: ${IOT_REDIS_PORT:6379}
+      password: ${IOT_REDIS_PASSWORD}
+      database: 0
+      timeout: 3s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    # dev 打印 SQL；上生产必须关掉，否则日志量和参数泄露都是问题
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      logic-delete-field: delFlag
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    com.iot: debug
+    org.springframework.cloud: warn

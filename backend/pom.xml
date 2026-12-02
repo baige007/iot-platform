@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      父工程只做三件事：锁版本、聚合模块、统一编译配置。
+      不放任何业务代码，也不直接依赖 Spring Web，避免所有子模块被动继承不需要的能力。
+    -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.2.12</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.iot</groupId>
+    <artifactId>iot-platform</artifactId>
+    <version>1.0.0</version>
+    <packaging>pom</packaging>
+    <name>iot-platform</name>
+    <description>城市管理物联网中心 - 设备接入系统</description>
+
+    <modules>
+        <module>iot-common</module>
+        <module>iot-gateway</module>
+        <module>iot-auth</module>
+        <module>iot-device</module>
+        <module>iot-telemetry</module>
+        <module>iot-alarm</module>
+        <!-- 模拟器不是业务服务，但放在同一个 reactor 里构建，保证「一条命令编完所有东西」 -->
+        <module>iot-simulator</module>
+    </modules>
+
+    <properties>
+        <java.version>21</java.version>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <!-- 版本组合说明：Spring Cloud Alibaba 2023.0.1.2 官方适配
+             Spring Cloud 2023.0.1 + Spring Boot 3.2.x。
+             升级任一版本前先查官方版本对应表，这三个版本不匹配会出现
+             Nacos 配置拉不到、Feign 无法注入等莫名其妙的启动失败。 -->
+        <spring-cloud.version>2023.0.1</spring-cloud.version>
+        <spring-cloud-alibaba.version>2023.0.1.2</spring-cloud-alibaba.version>
+
+        <mybatis-plus.version>3.5.7</mybatis-plus.version>
+        <bouncycastle.version>1.78</bouncycastle.version>
+        <jjwt.version>0.12.6</jjwt.version>
+        <knife4j.version>4.5.0</knife4j.version>
+        <!-- MQTT 客户端。选 Paho v3 而不是 v5：EMQX 两种协议都支持，
+             v3.1.1 的 API 更简单，且与设备端 SDK 的兼容性最好（现场很多模组只支持 3.1.1） -->
+        <paho.version>1.2.5</paho.version>
+    </properties>
+
+    <!--
+      Lombok 在所有业务模块里都要用（实体、DTO 的 getter/setter/构造器），
+      放在父工程直接依赖，避免每个子模块重复声明。
+      optional=true：不向下游传递，防止被打进别的项目的 classpath。
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <optional>true</optional>
+        </dependency>
+    </dependencies>
+
+    <dependencyManagement>
+        <dependencies>            <!-- Spring Cloud -->
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Spring Cloud Alibaba：Nacos / Sentinel / Seata -->
+            <dependency>
+                <groupId>com.alibaba.cloud</groupId>
+                <artifactId>spring-cloud-alibaba-dependencies</artifactId>
+                <version>${spring-cloud-alibaba.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- 持久层：MyBatis-Plus 3.5.7 起 starter 明确区分 boot2 / boot3 -->
+            <dependency>
+                <groupId>com.baomidou</groupId>
+                <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+                <version>${mybatis-plus.version}</version>
+            </dependency>
+
+            <!-- 国密：BouncyCastle 提供 SM2 / SM3 / SM4 标准实现 -->
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcprov-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+
+            <!-- JWT：jjwt 0.12.x 把 api / impl / 序列化拆成三个包，
+                 impl 与 jackson 只需 runtime 作用域，编解码时不暴露实现类 -->
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-api</artifactId>
+                <version>${jjwt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-impl</artifactId>
+                <version>${jjwt.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.jsonwebtoken</groupId>
+                <artifactId>jjwt-jackson</artifactId>
+                <version>${jjwt.version}</version>
+            </dependency>
+
+            <!-- 接口文档 -->
+            <dependency>
+                <groupId>com.github.xiaoymin</groupId>
+                <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+                <version>${knife4j.version}</version>
+            </dependency>
+
+            <!-- 内部模块 -->
+            <dependency>
+                <groupId>com.iot</groupId>
+                <artifactId>iot-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                    <configuration>
+                        <!-- 只把业务服务打成可执行 jar，common 不参与 repackage -->
+                        <excludes>
+                            <exclude>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                            </exclude>
+                        </excludes>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>

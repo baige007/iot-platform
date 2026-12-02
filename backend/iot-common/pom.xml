@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.iot</groupId>
+        <artifactId>iot-platform</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>iot-common</artifactId>
+    <name>iot-common</name>
+    <description>公共模块：统一响应体、全局异常、国密工具、常量</description>
+
+    <dependencies>
+        <!--
+          关键设计：Spring MVC 声明为 optional。
+          原因——网关（iot-gateway）基于 WebFlux，如果 common 把 spring-boot-starter-web
+          传递过去，网关启动会直接报
+          "Spring MVC found on classpath, which is incompatible with Spring Cloud Gateway"。
+          optional 让它只出现在 common 自己的编译期，不传递给任何下游模块；
+          真正需要 MVC 的业务服务各自显式声明 starter-web。
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- 日志门面：全局异常处理器要用，不依赖下游是否引入 logback -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <!-- 国密 SM2 / SM3 / SM4 标准实现 -->
+        <dependency>
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcprov-jdk18on</artifactId>
+        </dependency>
+
+        <!--
+          JWT 放在 common：网关要验签、认证服务要签发，两边必须是同一份实现。
+          如果每个模块各引一份，版本一错就会出现「网关验不过自己签的 token」这种幽灵问题。
+        -->
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-impl</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-jackson</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

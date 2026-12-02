@@ -1,0 +1,167 @@
+{
+  "generatedAt": "2026-12-01T07:18:02.348Z",
+  "gateway": "http://127.0.0.1:9000",
+  "user": "admin",
+  "mode": "smoke",
+  "levels": [
+    10
+  ],
+  "secondsPerRound": 2,
+  "note": "固定并发模型；只压 GET 读接口；成功判定同时看 HTTP 200 与 body.code==0（CSV 除外）",
+  "results": [
+    {
+      "api": "设备分页（多表关联+enrich）",
+      "path": "/api/v1/devices?pageNum=1&pageSize=20",
+      "concurrency": 10,
+      "seconds": 2.04,
+      "requests": 516,
+      "success": 516,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 253.2,
+      "avgMs": 38.96,
+      "p50Ms": 35.08,
+      "p95Ms": 64.64,
+      "p99Ms": 108.41,
+      "maxMs": 134.9,
+      "respKB": 6.4,
+      "statusCodes": {
+        "200": 516
+      }
+    },
+    {
+      "api": "设备统计（Redis 缓存）",
+      "path": "/api/v1/devices/stats",
+      "concurrency": 10,
+      "seconds": 2.01,
+      "requests": 2010,
+      "success": 2010,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 1002.3,
+      "avgMs": 9.92,
+      "p50Ms": 9.21,
+      "p95Ms": 15.34,
+      "p99Ms": 22.71,
+      "maxMs": 38.45,
+      "respKB": 0.22,
+      "statusCodes": {
+        "200": 2010
+      }
+    },
+    {
+      "api": "设备地图点位",
+      "path": "/api/v1/devices/map",
+      "concurrency": 10,
+      "seconds": 2.01,
+      "requests": 1538,
+      "success": 1538,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 764.6,
+      "avgMs": 12.97,
+      "p50Ms": 12.09,
+      "p95Ms": 19.19,
+      "p99Ms": 29.42,
+      "maxMs": 49.51,
+      "respKB": 2.92,
+      "statusCodes": {
+        "200": 1538
+      }
+    },
+    {
+      "api": "告警分页（4 表 LEFT JOIN）",
+      "path": "/api/v1/alarms?pageNum=1&pageSize=20",
+      "concurrency": 10,
+      "seconds": 2.04,
+      "requests": 849,
+      "success": 849,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 417.1,
+      "avgMs": 23.76,
+      "p50Ms": 19.53,
+      "p95Ms": 49.95,
+      "p99Ms": 63.1,
+      "maxMs": 86.01,
+      "respKB": 7.87,
+      "statusCodes": {
+        "200": 849
+      }
+    },
+    {
+      "api": "告警趋势（GROUP BY 聚合）",
+      "path": "/api/v1/alarms/trend?days=7",
+      "concurrency": 10,
+      "seconds": 2.01,
+      "requests": 1848,
+      "success": 1848,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 921,
+      "avgMs": 10.8,
+      "p50Ms": 10.02,
+      "p95Ms": 17.41,
+      "p99Ms": 22.16,
+      "maxMs": 40.24,
+      "respKB": 0.66,
+      "statusCodes": {
+        "200": 1848
+      }
+    },
+    {
+      "api": "当前用户（网关鉴权基线）",
+      "path": "/api/v1/auth/me",
+      "concurrency": 10,
+      "seconds": 2.01,
+      "requests": 1842,
+      "success": 1842,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 917.6,
+      "avgMs": 10.85,
+      "p50Ms": 10.31,
+      "p95Ms": 15.36,
+      "p99Ms": 20.58,
+      "maxMs": 31.98,
+      "respKB": 0.31,
+      "statusCodes": {
+        "200": 1842
+      }
+    },
+    {
+      "api": "设备台账 CSV 导出",
+      "path": "/api/v1/devices/export",
+      "concurrency": 10,
+      "seconds": 2.01,
+      "requests": 1090,
+      "success": 1090,
+      "bizFail": 0,
+      "httpFail": 0,
+      "netFail": 0,
+      "errorRate": 0,
+      "qps": 542,
+      "avgMs": 18.4,
+      "p50Ms": 17.93,
+      "p95Ms": 23.9,
+      "p99Ms": 27.92,
+      "maxMs": 30.68,
+      "respKB": 2.06,
+      "statusCodes": {
+        "200": 1090
+      }
+    }
+  ]
+}

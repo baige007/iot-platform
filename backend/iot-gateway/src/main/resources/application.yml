@@ -1,0 +1,139 @@
+server:
+  # 不用 8080：本机 8080 已被其它服务（ApplicationWebServer）占用。
+  # 网关不做业务，端口可自由指定，前端与 Nginx 只认这一个入口。
+  port: 9000
+  shutdown: graceful
+
+spring:
+  application:
+    name: iot-gateway
+  data:
+    redis:
+      host: ${IOT_REDIS_HOST:127.0.0.1}
+      port: ${IOT_REDIS_PORT:6379}
+      password: ${IOT_REDIS_PASSWORD}
+      database: 0
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+      config:
+        # 与认证服务保持一致：第一版先用本地配置，避免 Boot 3.x 的
+        # spring.config.import 校验在启动阶段直接报错。
+        enabled: false
+    gateway:
+      # 关闭「按服务名自动生成路由」。开启后 /IOT-AUTH/api/v1/auth/me 这类隐式路径
+      # 会绕过我们的白名单（白名单匹配的是 /api/v1/auth/**），属于典型的越权入口。
+      discovery:
+        locator:
+          enabled: false
+          lower-case-service-id: true
+      httpclient:
+        # 连接超时短、响应超时长：连不上说明服务挂了，没必要让用户干等
+        connect-timeout: 3000
+        response-timeout: 15s
+      globalcors:
+        # 关键：让 CORS 过滤器也作用于预检请求的处理链
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            # 开发期允许任意来源（Vite 默认 5173、预览可能换端口）。
+            # 生产必须收敛成具体域名，否则等于对所有站点开放了带凭证的跨域访问
+            allowedOriginPatterns: "*"
+            allowedMethods: "*"
+            allowedHeaders: "*"
+            exposedHeaders:
+              - Content-Disposition
+            allowCredentials: true
+            maxAge: 3600
+      routes:
+        # 认证服务：唯一必须对外暴露的入口。
+        #
+        # 限流只能挂在「登录」这一条精确路由上，不能挂在 /api/v1/auth/** 整条路由。
+        # 后者会把 /auth/me、/auth/public-key、/auth/captcha、/auth/logout 一起按 IP
+        # 限到 20 QPS：前端刷新页面要调 /auth/me，多标签页或多人同时在线就会误收 429。
+        # 压测实测（tools/bench.mjs --smoke）：c=10 压 /auth/me，2 秒内 3288 次请求
+        # 只有 80 次成功、3208 次 429，错误率 97.57%，正好吻合 20/s + 40 突发。
+        # 路由按配置顺序匹配，精确路由必须排在通配路由之前。
+        - id: iot-auth-login
+          uri: lb://iot-auth
+          predicates:
+            - Path=/api/v1/auth/login
+          filters:
+            # replenishRate=20 每秒补充 20 个令牌，burstCapacity=40 瞬时最多 40 个。
+            # 注意：限流依赖 Redis，Redis 不可用时请求会被拒绝（429/503），这是有意的取舍
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@ipKeyResolver}"
+                redis-rate-limiter.replenishRate: 20
+                redis-rate-limiter.burstCapacity: 40
+                redis-rate-limiter.requestedTokens: 1
+
+        - id: iot-auth
+          uri: lb://iot-auth
+          predicates:
+            - Path=/api/v1/auth/**
+
+        # 设备服务（步骤 4）
+        - id: iot-device
+          uri: lb://iot-device
+          predicates:
+            # 字典类接口（类型 / 分组 / 厂商）与台账接口在同一服务里，
+            # 路由必须一并覆盖，否则前端拉类型下拉框会直接 404
+            - Path=/api/v1/devices/**,/api/v1/device-types/**,/api/v1/device-groups/**,/api/v1/vendors/**
+
+        # 数据服务（步骤 5、6 实现）
+        - id: iot-telemetry
+          uri: lb://iot-telemetry
+          predicates:
+            - Path=/api/v1/telemetry/**,/api/v1/overview/**
+
+        # 告警服务（步骤 9 实现）
+        - id: iot-alarm
+          uri: lb://iot-alarm
+          predicates:
+            - Path=/api/v1/alarms/**,/api/v1/alarm-rules/**
+
+iot:
+  jwt:
+    # 必须与 iot-auth 用同一个 IOT_JWT_SECRET（保险箱统一注入），否则会出现
+    # 「登录成功但每个接口都 401」这种最难查的问题
+    secret: ${IOT_JWT_SECRET}
+    ttl-seconds: 7200
+  gateway:
+    auth:
+      # 免鉴权白名单。只放必须公开的接口——这里每多一条，就多一个匿名入口
+      whitelist:
+        - /api/v1/auth/login
+        - /api/v1/auth/captcha
+        - /api/v1/auth/captcha/verify
+        - /api/v1/auth/public-key
+        - /actuator/**
+        - /error
+        - /favicon.ico
+      forward-jti: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # gateway 端点用于查看运行中的路由表（/actuator/gateway/routes），
+        # 答辩演示时能直接证明「路由是从 Nacos 服务名动态解析的」
+        include: health,info,gateway
+  endpoint:
+    gateway:
+      enabled: true
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.iot: debug
+    org.springframework.cloud.gateway: info
+    org.springframework.data.redis: warn
